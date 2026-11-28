@@ -6,7 +6,7 @@ import {
   Compass, Clock, FileText, List, Table, Layers, ChevronRight
 } from 'lucide-react';
 
-const NUSA_LOGO = '/assets/aistudio/Gemini_Generated_Image_gkkgfpgkkgfpgkkg-removebg-preview_ba72d517.png';
+const NUSA_LOGO = `${import.meta.env.BASE_URL}assets/aistudio/Gemini_Generated_Image_gkkgfpgkkgfpgkkg-removebg-preview_ba72d517.png`;
 
 export interface NusaUserPersona {
   nickname: string;

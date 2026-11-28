@@ -13,8 +13,46 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { TRANSLATIONS, type LanguageCode } from './i18n';
 import { NusaOnboardingScreen, type NusaUserPersona } from './components/NusaOnboardingScreen';
+import { NusaCaptchaChallenge } from './components/NusaCaptchaChallenge';
 
-const NUSA_LOGO = '/assets/aistudio/Gemini_Generated_Image_gkkgfpgkkgfpgkkg-removebg-preview_ba72d517.png';
+const NUSA_LOGO = `${import.meta.env.BASE_URL}assets/aistudio/Gemini_Generated_Image_gkkgfpgkkgfpgkkg-removebg-preview_ba72d517.png`;
+
+function resolveApiUrl(apiPath: string): string {
+  const configuredBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  return configuredBase ? `${configuredBase}${normalizedPath}` : normalizedPath;
+}
+
+function isHtmlOrMissingApiResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) return true;
+  return !res.ok && (res.status === 404 || res.status === 405);
+}
+
+async function parseJsonApiResponse<T = any>(res: Response): Promise<T> {
+  if (isHtmlOrMissingApiResponse(res)) {
+    throw new Error(
+      'Layanan API AI belum aktif di hosting statis ini (GitHub Pages / Firebase Hosting). Gunakan Vercel, Netlify, Cloud Run, atau atur VITE_API_BASE_URL.'
+    );
+  }
+  return (await res.json()) as T;
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota or private mode restrictions
+  }
+}
+
+function safeStorageRemove(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore private mode restrictions
+  }
+}
 
 const wallpapers = [
   { id: 'none', name: 'Nusa Minimal Solid', url: '' },
@@ -456,6 +494,9 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [captchaVerified, setCaptchaVerified] = useState(false);
+  const [captchaErrorHighlight, setCaptchaErrorHighlight] = useState(false);
+  const [captchaResetSignal, setCaptchaResetSignal] = useState(0);
   const [legalModal, setLegalModal] = useState<'contact' | 'terms' | 'privacy' | null>(null);
 
   // Profile Flyout & Three-Dots Menu State
@@ -1015,10 +1056,14 @@ export default function App() {
     const probeTimeout = window.setTimeout(() => probeController.abort(), 1800);
     const probeStart = performance.now();
 
-    fetch('/api/upgrade/config', { cache: 'no-store', signal: probeController.signal })
+    fetch(resolveApiUrl('/api/upgrade/config'), { cache: 'no-store', signal: probeController.signal })
       .then((res) => {
         window.clearTimeout(probeTimeout);
         const latencyMs = performance.now() - probeStart;
+        if (isHtmlOrMissingApiResponse(res)) {
+          scheduleFinish(8500);
+          return;
+        }
         if (!res.ok || latencyMs >= 1000 || isSlowFromBrowserApi()) {
           scheduleFinish(20000);
         } else {
@@ -1179,8 +1224,13 @@ export default function App() {
     if (activeAccount?.name && !upgradeBuyerName) {
       setUpgradeBuyerName(activeAccount.name);
     }
-    fetch('/api/upgrade/config')
-      .then((res) => res.json())
+    fetch(resolveApiUrl('/api/upgrade/config'))
+      .then((res) => {
+        if (!res.ok || isHtmlOrMissingApiResponse(res)) {
+          throw new Error('Static host fallback');
+        }
+        return res.json();
+      })
       .then((data) => setUpgradeConfig(data))
       .catch(() => {
         setUpgradeConfig({
@@ -1198,14 +1248,14 @@ export default function App() {
   useEffect(() => {
     if (!activeUpgradeOrder || activeUpgradeOrder.status === 'paid') return;
 
-    const es = new EventSource(`/api/upgrade/stream?orderId=${encodeURIComponent(activeUpgradeOrder.orderId)}`);
+    const es = new EventSource(resolveApiUrl(`/api/upgrade/stream?orderId=${encodeURIComponent(activeUpgradeOrder.orderId)}`));
     es.onmessage = (event) => {
       try {
         const updatedOrder = JSON.parse(event.data);
         setActiveUpgradeOrder(updatedOrder);
         if (updatedOrder.status === 'paid') {
           setIsProMember(true);
-          localStorage.setItem('nusa_pro_active', 'true');
+          safeStorageSet('nusa_pro_active', 'true');
           es.close();
         }
       } catch {
@@ -1227,7 +1277,7 @@ export default function App() {
     setUpgradeError('');
     try {
       const parsedAmount = Math.max(5000, Number(customDonationAmount) || 25000);
-      const res = await fetch('/api/upgrade/checkout', {
+      const res = await fetch(resolveApiUrl('/api/upgrade/checkout'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1239,7 +1289,7 @@ export default function App() {
           buyerMessage: upgradeBuyerMessage.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonApiResponse<{ order?: any; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Gagal memproses donasi transfer.');
       }
@@ -1258,7 +1308,7 @@ export default function App() {
     if (!activeUpgradeOrder || isConfirmingSaweria) return;
     setIsConfirmingSaweria(true);
     try {
-      const res = await fetch('/api/upgrade/confirm-saweria', {
+      const res = await fetch(resolveApiUrl('/api/upgrade/confirm-saweria'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1268,7 +1318,7 @@ export default function App() {
           buyerName: activeUpgradeOrder.buyerName || activeAccount?.name || 'Pengguna NUSA AI',
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonApiResponse<{ order?: any }>(res);
       if (res.ok && data.order) {
         setActiveUpgradeOrder(data.order);
       } else {
@@ -1277,10 +1327,10 @@ export default function App() {
         );
       }
       setIsProMember(true);
-      localStorage.setItem('nusa_pro_active', 'true');
+      safeStorageSet('nusa_pro_active', 'true');
     } catch {
       setIsProMember(true);
-      localStorage.setItem('nusa_pro_active', 'true');
+      safeStorageSet('nusa_pro_active', 'true');
       setActiveUpgradeOrder((prev) =>
         prev ? { ...prev, status: 'paid', paidAt: new Date().toISOString() } : null
       );
@@ -1292,13 +1342,13 @@ export default function App() {
   const handleCheckSaweriaStatus = async () => {
     if (!activeUpgradeOrder) return;
     try {
-      const res = await fetch(`/api/upgrade/status?orderId=${encodeURIComponent(activeUpgradeOrder.orderId)}`);
-      const data = await res.json();
+      const res = await fetch(resolveApiUrl(`/api/upgrade/status?orderId=${encodeURIComponent(activeUpgradeOrder.orderId)}`));
+      const data = await parseJsonApiResponse<{ order?: any }>(res);
       if (res.ok && data.order) {
         setActiveUpgradeOrder(data.order);
         if (data.order.status === 'paid') {
           setIsProMember(true);
-          localStorage.setItem('nusa_pro_active', 'true');
+          safeStorageSet('nusa_pro_active', 'true');
         }
       }
     } catch {
@@ -1768,7 +1818,7 @@ export default function App() {
     setTtsLoadingIdx(idx);
 
     try {
-      const res = await fetch('/api/gemini/tts', {
+      const res = await fetch(resolveApiUrl('/api/gemini/tts'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1777,7 +1827,7 @@ export default function App() {
           voiceName: selectedGoogleVoice,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonApiResponse<{ audioBase64?: string; mimeType?: string; error?: string }>(res);
       if (!res.ok || !data.audioBase64) {
         throw new Error(data.error || 'Gagal memutar suara Google.');
       }
@@ -1871,16 +1921,21 @@ export default function App() {
   const completeSignIn = (account: AccountUser) => {
     if (activeAccount?.email) {
       const prevKey = activeAccount.email.trim().toLowerCase();
-      localStorage.setItem('nusa_wallpaper_' + prevKey, currentWallpaper);
-      localStorage.setItem('nusa_custom_wallpapers_' + prevKey, JSON.stringify(customWallpapers));
+      safeStorageSet('nusa_wallpaper_' + prevKey, currentWallpaper);
+      safeStorageSet('nusa_custom_wallpapers_' + prevKey, JSON.stringify(customWallpapers));
       if (userPersona) {
-        localStorage.setItem('nusa_user_persona_' + prevKey, JSON.stringify(userPersona));
+        safeStorageSet('nusa_user_persona_' + prevKey, JSON.stringify(userPersona));
       }
     }
     const nextKey = account.email.trim().toLowerCase();
     setActiveAccount(account);
-    localStorage.setItem('nusa_active_user', JSON.stringify(account));
-    const savedWp = localStorage.getItem('nusa_wallpaper_' + nextKey);
+    safeStorageSet('nusa_active_user', JSON.stringify(account));
+    let savedWp: string | null = null;
+    try {
+      savedWp = localStorage.getItem('nusa_wallpaper_' + nextKey);
+    } catch {
+      savedWp = null;
+    }
     setCurrentWallpaper(savedWp || '');
     try {
       const savedCustomRaw = localStorage.getItem('nusa_custom_wallpapers_' + nextKey);
@@ -1897,7 +1952,7 @@ export default function App() {
     setSessionAccounts((prev) => {
       const exists = prev.some((a) => a.email === account.email && a.provider === account.provider);
       const updated = exists ? prev : [account, ...prev];
-      localStorage.setItem('nusa_session_accounts', JSON.stringify(updated));
+      safeStorageSet('nusa_session_accounts', JSON.stringify(updated));
       return updated;
     });
     setLoginView('main');
@@ -1905,11 +1960,7 @@ export default function App() {
     setLoginPassword('');
     setLoginName('');
     setLoginError('');
-    try {
-      localStorage.setItem('nusa_has_started', 'true');
-    } catch {
-      // ignore
-    }
+    safeStorageSet('nusa_has_started', 'true');
     setGuestMode(false);
     setShowLoginScreen(false);
     setShowWelcomeScreen(false);
@@ -1922,20 +1973,20 @@ export default function App() {
     if (activeAccount) {
       const updatedAccount: AccountUser = { ...activeAccount, avatar: avatarDataUrl || undefined };
       setActiveAccount(updatedAccount);
-      localStorage.setItem('nusa_active_user', JSON.stringify(updatedAccount));
+      safeStorageSet('nusa_active_user', JSON.stringify(updatedAccount));
       setSessionAccounts((prev) => {
         const updatedList = prev.map((a) =>
           a.email === activeAccount.email && a.provider === activeAccount.provider ? updatedAccount : a
         );
-        localStorage.setItem('nusa_session_accounts', JSON.stringify(updatedList));
+        safeStorageSet('nusa_session_accounts', JSON.stringify(updatedList));
         return updatedList;
       });
     } else {
       setGuestAvatar(avatarDataUrl);
       if (avatarDataUrl) {
-        localStorage.setItem('nusa_guest_avatar', avatarDataUrl);
+        safeStorageSet('nusa_guest_avatar', avatarDataUrl);
       } else {
-        localStorage.removeItem('nusa_guest_avatar');
+        safeStorageRemove('nusa_guest_avatar');
       }
     }
     setSettingsDetailNotice(
@@ -1971,11 +2022,7 @@ export default function App() {
   };
 
   const handleExitGuestMode = () => {
-    try {
-      localStorage.setItem('nusa_has_started', 'true');
-    } catch {
-      // ignore
-    }
+    safeStorageSet('nusa_has_started', 'true');
     setCurrentWallpaper('');
     setCustomWallpapers([]);
     setUserPersona(null);
@@ -1985,6 +2032,10 @@ export default function App() {
     setShowSettingsModal(false);
     setGuestMode(false);
     setLoginView('main');
+    setCaptchaVerified(false);
+    setCaptchaErrorHighlight(false);
+    setCaptchaResetSignal((n) => n + 1);
+    setLoginError('');
     setShowWelcomeScreen(false);
     setShowLoginScreen(true);
   };
@@ -2081,21 +2132,17 @@ export default function App() {
   };
 
   const handleSignOut = () => {
-    try {
-      localStorage.setItem('nusa_has_started', 'true');
-    } catch {
-      // ignore
-    }
+    safeStorageSet('nusa_has_started', 'true');
     if (activeAccount?.email) {
       const emailKey = activeAccount.email.trim().toLowerCase();
-      localStorage.setItem('nusa_wallpaper_' + emailKey, currentWallpaper);
-      localStorage.setItem('nusa_custom_wallpapers_' + emailKey, JSON.stringify(customWallpapers));
+      safeStorageSet('nusa_wallpaper_' + emailKey, currentWallpaper);
+      safeStorageSet('nusa_custom_wallpapers_' + emailKey, JSON.stringify(customWallpapers));
       if (userPersona) {
-        localStorage.setItem('nusa_user_persona_' + emailKey, JSON.stringify(userPersona));
+        safeStorageSet('nusa_user_persona_' + emailKey, JSON.stringify(userPersona));
       }
     }
     setActiveAccount(null);
-    localStorage.removeItem('nusa_active_user');
+    safeStorageRemove('nusa_active_user');
     setCurrentWallpaper('');
     setCustomWallpapers([]);
     setUserPersona(null);
@@ -2105,11 +2152,23 @@ export default function App() {
     setShowSettingsModal(false);
     setGuestMode(false);
     setLoginView('main');
+    setCaptchaVerified(false);
+    setCaptchaErrorHighlight(false);
+    setCaptchaResetSignal((n) => n + 1);
+    setLoginError('');
     setShowWelcomeScreen(false);
     setShowLoginScreen(true);
   };
 
+  const requireCaptchaBeforeProceed = (): boolean => {
+    if (captchaVerified) return true;
+    setCaptchaErrorHighlight(true);
+    setLoginError('Selesaikan verifikasi CAPTCHA terlebih dahulu sebelum masuk.');
+    return false;
+  };
+
   const handleSsoClick = (provider: 'microsoft' | 'google' | 'apple') => {
+    if (!requireCaptchaBeforeProceed()) return;
     setPendingProvider(provider);
     setLoginError('');
     setLoginName('');
@@ -2119,6 +2178,7 @@ export default function App() {
 
   const handleSsoSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!requireCaptchaBeforeProceed()) return;
     if (!loginEmail.trim()) {
       setLoginError('Masukkan alamat email akun Anda.');
       return;
@@ -2139,6 +2199,7 @@ export default function App() {
 
   const handleCreateAccountSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!requireCaptchaBeforeProceed()) return;
     if (!loginName.trim() || !loginEmail.trim() || !loginPassword.trim()) {
       setLoginError('Lengkapi nama, email, dan kata sandi Anda.');
       return;
@@ -2295,7 +2356,7 @@ export default function App() {
     assistantMessage = ''
   ) => {
     try {
-      const res = await fetch('/api/gemini/title', {
+      const res = await fetch(resolveApiUrl('/api/gemini/title'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2304,7 +2365,7 @@ export default function App() {
           language: langCode,
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok || isHtmlOrMissingApiResponse(res)) return;
       const data = (await res.json()) as { title?: string };
       const generated = (data.title || '').trim();
       if (!generated) return;
@@ -2638,7 +2699,7 @@ export default function App() {
         instructionParts.push(`Memori tersimpan tentang pengguna: ${savedMemories.join('; ')}`);
       }
 
-      const res = await fetch('/api/gemini/chat/stream', {
+      const res = await fetch(resolveApiUrl('/api/gemini/chat/stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: abortController.signal,
@@ -2652,6 +2713,11 @@ export default function App() {
       });
       updateTargetWaitFromTtfb(performance.now() - requestStartedAt);
 
+      if (isHtmlOrMissingApiResponse(res)) {
+        throw new Error(
+          'Layanan API AI belum aktif di hosting statis ini (GitHub Pages / Firebase Hosting). Deploy dengan server/serverless (Vercel, Netlify, Cloud Run) atau atur VITE_API_BASE_URL.'
+        );
+      }
       if (!res.ok || !res.body) {
         throw new Error('Gagal terhubung ke stream real-time Nusa AI.');
       }
@@ -2738,7 +2804,7 @@ export default function App() {
     setImageStatus('Menghubungkan ke engine gambar secara real-time...');
     try {
       const statusTimer = setTimeout(() => setImageStatus('Merender detail visual dan pencahayaan...'), 1200);
-      const res = await fetch('/api/gemini/image', {
+      const res = await fetch(resolveApiUrl('/api/gemini/image'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2750,15 +2816,16 @@ export default function App() {
         }),
       });
       clearTimeout(statusTimer);
-      const data = await res.json();
+      const data = await parseJsonApiResponse<{ success?: boolean; imageUrl?: string; modelUsed?: string; error?: string }>(res);
       if (!res.ok || data.error) {
         throw new Error(data.error || 'Gagal menghasilkan foto.');
       }
       if (data.success && data.imageUrl) {
+        const nextImageUrl = data.imageUrl;
         setGeneratedImages((prev) => [
           {
             id: 'img-' + Date.now(),
-            url: data.imageUrl,
+            url: nextImageUrl,
             prompt: imagePrompt,
             model: data.modelUsed || imageModel,
           },
@@ -2787,7 +2854,7 @@ export default function App() {
     };
 
     try {
-      const res = await fetch('/api/gemini/chat/stream', {
+      const res = await fetch(resolveApiUrl('/api/gemini/chat/stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2801,6 +2868,9 @@ export default function App() {
           ],
         }),
       });
+      if (isHtmlOrMissingApiResponse(res)) {
+        throw new Error('Layanan API AI memerlukan server/serverless aktif (Vercel, Netlify, atau Cloud Run).');
+      }
       if (!res.ok || !res.body) throw new Error('Gagal membuat konten Pustaka.');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -2855,7 +2925,7 @@ export default function App() {
     if (!nb || isAssistingNotebook) return;
     setIsAssistingNotebook(true);
     try {
-      const res = await fetch('/api/gemini/chat/stream', {
+      const res = await fetch(resolveApiUrl('/api/gemini/chat/stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2871,6 +2941,9 @@ export default function App() {
           ],
         }),
       });
+      if (isHtmlOrMissingApiResponse(res)) {
+        throw new Error('Layanan API AI memerlukan server/serverless aktif (Vercel, Netlify, atau Cloud Run).');
+      }
       if (!res.ok || !res.body) throw new Error('Gagal memanggil NUSA AI.');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -2939,7 +3012,7 @@ export default function App() {
       setVideoPrompt('');
 
       try {
-        const res = await fetch('/api/gemini/video/stream', {
+        const res = await fetch(resolveApiUrl('/api/gemini/video/stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2949,6 +3022,9 @@ export default function App() {
             aspectRatio: videoAspectRatio,
           }),
         });
+        if (isHtmlOrMissingApiResponse(res)) {
+          throw new Error('Layanan API AI memerlukan server/serverless aktif (Vercel, Netlify, atau Cloud Run).');
+        }
         if (!res.ok || !res.body) throw new Error('Gagal memulai stream storyboard.');
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -2991,7 +3067,7 @@ export default function App() {
     }, 1000);
 
     try {
-      const res = await fetch('/api/gemini/video', {
+      const res = await fetch(resolveApiUrl('/api/gemini/video'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3003,7 +3079,7 @@ export default function App() {
           referenceImage: videoRefImage,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonApiResponse<{ success?: boolean; previewVideoUrl?: string; storyboard?: string; modelUsed?: string; error?: string }>(res);
       if (!res.ok || data.error) {
         throw new Error(data.error || 'Gagal menghasilkan video.');
       }
@@ -3013,7 +3089,7 @@ export default function App() {
             id: 'vid-' + Date.now(),
             url: data.previewVideoUrl || '',
             prompt: videoPrompt,
-            storyboard: data.storyboard,
+            storyboard: data.storyboard || '',
             model: data.modelUsed || 'gemini-omni-1.2-flash',
           },
           ...prev,
@@ -3222,13 +3298,30 @@ export default function App() {
             </h1>
           </div>
 
-          {/* VIEW A: MAIN SSO OPTIONS WITH MODE TAMU */}
+          {/* VIEW A: MAIN SSO OPTIONS WITH MODE TAMU + CAPTCHA */}
           {loginView === 'main' && (
             <div className="space-y-3">
+              <NusaCaptchaChallenge
+                verified={captchaVerified}
+                errorHighlight={captchaErrorHighlight}
+                resetSignal={captchaResetSignal}
+                onVerifyChange={(ok) => {
+                  setCaptchaVerified(ok);
+                  if (ok) {
+                    setCaptchaErrorHighlight(false);
+                    setLoginError('');
+                  }
+                }}
+              />
+
+              {loginError && <p className="text-xs text-rose-400 text-center">{loginError}</p>}
+
               {/* SSO Provider Buttons */}
               <button
                 onClick={() => handleSsoClick('microsoft')}
-                className="w-full py-3 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.14] text-sm font-medium text-gray-100 flex items-center justify-center gap-3 transition cursor-pointer"
+                className={`w-full py-3 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.14] text-sm font-medium text-gray-100 flex items-center justify-center gap-3 transition cursor-pointer ${
+                  !captchaVerified ? 'opacity-70' : ''
+                }`}
               >
                 <MicrosoftIcon />
                 <span>{t.continueMicrosoft}</span>
@@ -3236,7 +3329,9 @@ export default function App() {
 
               <button
                 onClick={() => handleSsoClick('apple')}
-                className="w-full py-3 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.14] text-sm font-medium text-gray-100 flex items-center justify-center gap-3 transition cursor-pointer"
+                className={`w-full py-3 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.14] text-sm font-medium text-gray-100 flex items-center justify-center gap-3 transition cursor-pointer ${
+                  !captchaVerified ? 'opacity-70' : ''
+                }`}
               >
                 <AppleIcon />
                 <span>{t.continueApple}</span>
@@ -3244,14 +3339,16 @@ export default function App() {
 
               <button
                 onClick={() => handleSsoClick('google')}
-                className="w-full py-3 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.14] text-sm font-medium text-gray-100 flex items-center justify-center gap-3 transition cursor-pointer"
+                className={`w-full py-3 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.14] text-sm font-medium text-gray-100 flex items-center justify-center gap-3 transition cursor-pointer ${
+                  !captchaVerified ? 'opacity-70' : ''
+                }`}
               >
                 <GoogleIcon />
                 <span>{t.continueGoogle}</span>
               </button>
 
               {/* Divider */}
-              <div className="flex items-center gap-3 py-2.5">
+              <div className="flex items-center gap-3 py-2">
                 <div className="flex-1 h-px bg-white/10" />
                 <span className="text-xs text-gray-400">{t.orOtherAccount}</span>
                 <div className="flex-1 h-px bg-white/10" />
@@ -3260,10 +3357,13 @@ export default function App() {
               {/* Email / Create Account */}
               <button
                 onClick={() => {
+                  if (!requireCaptchaBeforeProceed()) return;
                   setLoginError('');
                   setLoginView('create-account');
                 }}
-                className="w-full py-2.5 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.12] text-sm font-medium text-white transition cursor-pointer"
+                className={`w-full py-2.5 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.12] text-sm font-medium text-white transition cursor-pointer ${
+                  !captchaVerified ? 'opacity-70' : ''
+                }`}
               >
                 {t.createOrEmailBtn}
               </button>
@@ -3271,14 +3371,11 @@ export default function App() {
               {/* Mode Tamu Button */}
               <button
                 onClick={() => {
+                  if (!requireCaptchaBeforeProceed()) return;
                   if (!activeAccount) {
                     resetGuestWorkspace();
                   }
-                  try {
-                    localStorage.setItem('nusa_has_started', 'true');
-                  } catch {
-                    // ignore
-                  }
+                  safeStorageSet('nusa_has_started', 'true');
                   setCurrentWallpaper('');
                   setCustomWallpapers([]);
                   setUserPersona(null);
@@ -3287,7 +3384,9 @@ export default function App() {
                   setShowWelcomeScreen(false);
                   setLoginView('main');
                 }}
-                className="w-full py-2.5 px-4 rounded-xl text-xs font-medium text-gray-400 hover:text-white hover:bg-white/[0.04] border border-white/[0.06] transition cursor-pointer flex items-center justify-center gap-1.5"
+                className={`w-full py-2.5 px-4 rounded-xl text-xs font-medium text-gray-400 hover:text-white hover:bg-white/[0.04] border border-white/[0.06] transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                  !captchaVerified ? 'opacity-70' : ''
+                }`}
               >
                 <span>{t.continueWithoutAccount}</span>
               </button>
@@ -3350,6 +3449,21 @@ export default function App() {
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#18181a] border border-white/15 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
                 />
               </div>
+
+              {!captchaVerified && (
+                <NusaCaptchaChallenge
+                  verified={captchaVerified}
+                  errorHighlight={captchaErrorHighlight}
+                  resetSignal={captchaResetSignal}
+                  onVerifyChange={(ok) => {
+                    setCaptchaVerified(ok);
+                    if (ok) {
+                      setCaptchaErrorHighlight(false);
+                      setLoginError('');
+                    }
+                  }}
+                />
+              )}
 
               {loginError && <p className="text-xs text-rose-400">{loginError}</p>}
 
@@ -3418,6 +3532,21 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {!captchaVerified && (
+                <NusaCaptchaChallenge
+                  verified={captchaVerified}
+                  errorHighlight={captchaErrorHighlight}
+                  resetSignal={captchaResetSignal}
+                  onVerifyChange={(ok) => {
+                    setCaptchaVerified(ok);
+                    if (ok) {
+                      setCaptchaErrorHighlight(false);
+                      setLoginError('');
+                    }
+                  }}
+                />
+              )}
 
               {loginError && <p className="text-xs text-rose-400">{loginError}</p>}
 
@@ -4304,13 +4433,18 @@ export default function App() {
                           onClick={() => {
                             if (activeAccount?.email) {
                               const prevKey = activeAccount.email.trim().toLowerCase();
-                              localStorage.setItem('nusa_wallpaper_' + prevKey, currentWallpaper);
-                              localStorage.setItem('nusa_custom_wallpapers_' + prevKey, JSON.stringify(customWallpapers));
+                              safeStorageSet('nusa_wallpaper_' + prevKey, currentWallpaper);
+                              safeStorageSet('nusa_custom_wallpapers_' + prevKey, JSON.stringify(customWallpapers));
                             }
                             const nextKey = acc.email.trim().toLowerCase();
                             setActiveAccount(acc);
-                            localStorage.setItem('nusa_active_user', JSON.stringify(acc));
-                            const nextWp = localStorage.getItem('nusa_wallpaper_' + nextKey) || '';
+                            safeStorageSet('nusa_active_user', JSON.stringify(acc));
+                            let nextWp = '';
+                            try {
+                              nextWp = localStorage.getItem('nusa_wallpaper_' + nextKey) || '';
+                            } catch {
+                              nextWp = '';
+                            }
                             setCurrentWallpaper(nextWp);
                             try {
                               const savedCustomRaw = localStorage.getItem('nusa_custom_wallpapers_' + nextKey);
