@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#1e1e1e" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>OmniMind AI Studio — Modern Multi-Model AI Assistant</title>
+    <meta name="description" content="Modern multi-model AI chatbot, image & video generator with macOS-inspired aesthetic, SSO login (Google, Microsoft, Apple), themes, wallpapers, and multi-language support." />
+    <meta property="og:title" content="OmniMind AI Studio" />
+    <meta property="og:description" content="Modern multi-model AI chatbot, image & video generator with macOS-inspired aesthetic, SSO login (Google, Microsoft, Apple), themes, wallpapers, and multi-language support." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var wDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          var pDesc = typeof Window !== 'undefined' ? Object.getOwnPropertyDescriptor(Window.prototype, 'fetch') : undefined;
+          if ((wDesc && wDesc.get && !wDesc.set && wDesc.configurable !== false) || (!wDesc && pDesc && pDesc.get && !pDesc.set)) {
+            var currentFetch = window.fetch.bind(window);
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: true,
+              get: function () { return currentFetch; },
+              set: function (nextFetch) {
+                if (typeof nextFetch === 'function') {
+                  currentFetch = nextFetch;
+                }
+              }
+            });
+          }
+        } catch (_e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

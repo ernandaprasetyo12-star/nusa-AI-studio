@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@keyframes nusa-boot-rotate {
+  0% {
+    transform: rotate(90deg);
+  }
+  100% {
+    transform: rotate(450deg);
+  }
+}
+
+@keyframes nusa-boot-dash {
+  0% {
+    stroke-dasharray: 2, 60;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 28, 60;
+    stroke-dashoffset: -14;
+  }
+  100% {
+    stroke-dasharray: 2, 60;
+    stroke-dashoffset: -59.5;
+  }
+}
+
+@keyframes nusa-arc-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.nusa-boot-spinner {
+  animation: nusa-boot-rotate 1.8s linear infinite;
+}
+
+.nusa-boot-spinner-arc {
+  animation: nusa-boot-dash 1.4s ease-in-out infinite;
+}
+
+.nusa-boot-arc-spinner {
+  animation: nusa-arc-spin 0.85s linear infinite;
+  transform-origin: center center;
+}

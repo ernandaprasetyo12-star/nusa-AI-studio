@@ -1,0 +1,6 @@
+{
+  "name": "OmniMind AI Studio",
+  "description": "Modern multi-model AI chatbot, image & video generator with macOS-inspired aesthetic, SSO login (Google, Microsoft, Apple), themes, wallpapers, and multi-language support.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
